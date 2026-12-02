@@ -755,7 +755,10 @@ export class GlassnodeAPI {
           if (failure) {
             lastError = new GlassnodeNetworkError(
               `Glassnode API error: ${this.redact(failure.message)}`,
-              { cause: error, timedOut: failure.timedOut }
+              {
+                cause: error,
+                timedOut: failure.timedOut || (attemptSignal.signal?.aborted ?? false),
+              }
             );
             if (attempt < this.maxRetries) continue;
             throw lastError;
@@ -786,7 +789,12 @@ export class GlassnodeAPI {
             retryAfterMs = this.parseRetryAfter(response);
             // A discarded streaming body still owns a connection. Do not wait to drain it.
             try {
-              void response.body?.cancel().catch(() => {});
+              const body = response.body;
+              if (typeof body?.cancel === 'function') {
+                void body.cancel().catch(() => {});
+              } else {
+                (body as { destroy?: () => void } | null)?.destroy?.();
+              }
             } catch {
               // Cleanup must not replace the HTTP failure that caused the retry.
             }
@@ -795,6 +803,7 @@ export class GlassnodeAPI {
           // Surface the server's error body (e.g. "Resolution 1h is not allowed") in the message,
           // with the API key masked: a server or proxy may echo the request URL or the key.
           const detail = await readErrorDetail(response, [this.apiKey]);
+          trace.lastDurationMs = performance.now() - sentAt;
           if (signal?.aborted) throw aborted();
           throw detail ? new GlassnodeApiError(response.status, statusText, detail) : error;
         }
@@ -805,6 +814,7 @@ export class GlassnodeAPI {
           try {
             return (await response.json()) as unknown;
           } catch (parseError) {
+            trace.lastDurationMs = performance.now() - sentAt;
             if (signal?.aborted) throw aborted();
             throw new GlassnodeValidationError(
               'Glassnode API error: failed to parse response body as JSON',
@@ -821,23 +831,25 @@ export class GlassnodeAPI {
           readableBody = !!response.body && !response.bodyUsed && !response.body.locked;
           text = await response.text();
         } catch (parseError) {
+          trace.lastDurationMs = performance.now() - sentAt;
           // A paid response stream classifies its own failures; never repeat its payment.
           if (isGlassnodeError(parseError)) throw parseError;
           // Reading the body was cut off by the caller's abort: that is not a malformed body.
           if (signal?.aborted) throw aborted();
           const failure = describeTransportFailure(parseError);
           const bodyReadStarted = readableBody && response.bodyUsed;
+          const attemptTimedOut = attemptSignal.signal?.aborted ?? false;
           const explicitAbort =
             typeof parseError === 'object' &&
             parseError !== null &&
             ABORT_NAMES.has(String((parseError as { name?: unknown }).name));
-          if (failure && (bodyReadStarted || explicitAbort)) {
+          if (failure && (bodyReadStarted || explicitAbort || attemptTimedOut)) {
             retryAfterMs = undefined;
             lastError = new GlassnodeNetworkError(
               `Glassnode API error: ${this.redact(failure.message)}`,
               {
                 cause: parseError,
-                timedOut: failure.timedOut || (attemptSignal.signal?.aborted ?? false),
+                timedOut: failure.timedOut || attemptTimedOut,
               }
             );
             // A plain payment fetch may already have charged for this successful response.
@@ -853,6 +865,7 @@ export class GlassnodeAPI {
         try {
           return JSON.parse(text) as unknown;
         } catch (cause) {
+          trace.lastDurationMs = performance.now() - sentAt;
           throw new GlassnodeValidationError(
             'Glassnode API error: failed to parse response body as JSON',
             { cause, endpoint }

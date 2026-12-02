@@ -194,31 +194,45 @@ export async function createX402Fetch(options: X402FetchOptions): Promise<typeof
       throw await toPaidHttpError(response, keys);
     }
     if (!paymentSent) return markUnpaidResponse(response);
-    // Only a WHATWG stream body can be wrapped. A Node-stream body (e.g. node-fetch v2) is returned
-    // as is: throwing here, after the payment was sent, would look like a retryable transport
-    // failure, and GlassnodeAPI never retries a paid x402 body failure anyway.
-    return response.ok && typeof response.body?.getReader === 'function'
-      ? guardPaidBody(
-          response,
-          keys,
-          init?.signal ?? (input instanceof Request ? input.signal : undefined)
-        )
-      : response;
+    try {
+      const body = response.body;
+      if (
+        !response.ok ||
+        typeof body?.getReader !== 'function' ||
+        body.locked ||
+        response.bodyUsed
+      ) {
+        return response;
+      }
+      const requestSignal =
+        typeof input === 'object' && input !== null && 'signal' in input ? input.signal : undefined;
+      return guardPaidBody(response, body, keys, init?.signal ?? requestSignal);
+    } catch (error) {
+      // Stream setup can fail synchronously after payment. Preserve the no-retry classification.
+      throw toPaidTransportError(error, keys);
+    }
   };
 }
 
 /** Preserve payment classification when a successful response later fails while being read. */
-function guardPaidBody(response: Response, keys: string[], signal?: AbortSignal | null): Response {
-  const reader = response.body!.getReader();
+function guardPaidBody(
+  response: Response,
+  source: ReadableStream<Uint8Array>,
+  keys: string[],
+  signal?: AbortSignal | null
+): Response {
+  let cancelled = false;
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         const { done, value } = await reader.read();
+        if (cancelled) return;
         if (done) {
           reader.releaseLock();
           controller.close();
         } else controller.enqueue(value);
       } catch (error) {
+        if (cancelled) return;
         reader.releaseLock();
         const paymentError = toPaidTransportError(error, keys);
         // Some fetches reject body reads with AbortError even for a timeout signal.
@@ -234,6 +248,7 @@ function guardPaidBody(response: Response, keys: string[], signal?: AbortSignal 
       }
     },
     async cancel(reason) {
+      cancelled = true;
       try {
         await reader.cancel(reason);
       } finally {
@@ -255,7 +270,10 @@ function guardPaidBody(response: Response, keys: string[], signal?: AbortSignal 
     Object.defineProperty(result, 'clone', { value: () => preserveMetadata(clone()) });
     return result;
   };
-  return preserveMetadata(guarded);
+  const result = preserveMetadata(guarded);
+  // Pull runs in a microtask. Finish constructing the response before locking the source.
+  const reader = source.getReader();
+  return result;
 }
 
 /**

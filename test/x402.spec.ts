@@ -646,15 +646,19 @@ describe('createX402Fetch — an HTTP error after payment is never retried', () 
   // ReadableStream, so the paid body cannot be wrapped. It must not fail after the payment.
   function nodeStreamResponse(text: () => Promise<string>): Response {
     const body = Readable.from([]);
-    return {
+    const response = {
       ok: true,
       status: 200,
       statusText: 'OK',
       headers: new Headers(),
       body,
       bodyUsed: false,
-      text,
-    } as unknown as Response;
+      text: () => {
+        response.bodyUsed = true;
+        return text();
+      },
+    };
+    return response as unknown as Response;
   }
 
   it('paid request -> 200 with a Node-stream body: success, one payment', async () => {
@@ -683,7 +687,7 @@ describe('createX402Fetch — an HTTP error after payment is never retried', () 
       fetch: baseFetch as typeof fetch,
     });
     const err = await caught(paidApi(paidFetch, { maxRetries: 2 }).getMetricList());
-    expect(err).toBeInstanceOf(GlassnodeError);
+    expect(err).toBeInstanceOf(GlassnodeNetworkError);
     expect(signTypedData).toHaveBeenCalledTimes(1);
     expect(baseFetch.mock.calls.filter(isPaidCall)).toHaveLength(1);
   });
@@ -1280,15 +1284,48 @@ describe('paid response stream compatibility', () => {
     await expect(Promise.all([result.json(), clone.json()])).resolves.toEqual([[], []]);
   });
 
+  it('classifies a paid stream setup failure without retrying or locking the source', async () => {
+    const response = new Response('[]');
+    Object.defineProperty(response, 'status', { value: 204 });
+    const signTypedData = vi.fn(async (): Promise<`0x${string}`> => FAKE_SIGNATURE);
+    const wrapped = await createX402Fetch({
+      account: fakeAccount(signTypedData),
+      fetch: async (input) => (isPaidCall([input]) ? response : response402()),
+    });
+    await expect(paidApi(wrapped, { maxRetries: 2 }).getMetricList()).rejects.toMatchObject({
+      name: 'GlassnodePaymentError',
+      paymentMayHaveSettled: true,
+    });
+    expect(signTypedData).toHaveBeenCalledOnce();
+    expect(response.body!.locked).toBe(false);
+  });
+
+  it('accepts a frozen unpaid response', async () => {
+    const response = Object.freeze(new Response('[]'));
+    const wrapped = await createX402Fetch({
+      account: fakeAccount(),
+      fetch: async () => response,
+    });
+    await expect(wrapped('https://x402.glassnode.com/v1/metadata/metrics')).resolves.toBe(response);
+  });
+
   it('cancelling a paid response body cancels its original stream', async () => {
     const cancel = vi.fn();
-    const response = new Response(new ReadableStream({ cancel }));
+    let onRead!: () => void;
+    const pendingRead = new Promise<void>((resolve) => {
+      onRead = resolve;
+    });
+    const response = new Response(
+      new ReadableStream({ pull: () => onRead(), cancel }, { highWaterMark: 0 })
+    );
     const wrapped = await createX402Fetch({
       account: fakeAccount(),
       fetch: async (input) => (isPaidCall([input]) ? response : response402()),
     });
     const result = await wrapped('https://x402.glassnode.com/v1/metadata/metrics');
+    await pendingRead;
     await result.body!.cancel();
+    expect(response.body!.locked).toBe(false);
     expect(cancel).toHaveBeenCalledOnce();
   });
 });
