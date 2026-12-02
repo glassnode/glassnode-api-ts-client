@@ -208,7 +208,14 @@ export async function createX402Fetch(options: X402FetchOptions): Promise<typeof
         typeof input === 'object' && input !== null && 'signal' in input ? input.signal : undefined;
       return guardPaidBody(response, body, keys, init?.signal ?? requestSignal);
     } catch (error) {
-      // Stream setup can fail synchronously after payment. Preserve the no-retry classification.
+      // Stream setup can fail synchronously after payment. Preserve the no-retry classification,
+      // and release the paid connection: nobody will read this body.
+      try {
+        const body = response.body;
+        if (body && !body.locked) void body.cancel().catch(() => {});
+      } catch {
+        // Cleanup must not replace the payment error.
+      }
       throw toPaidTransportError(error, keys);
     }
   };

@@ -1284,8 +1284,9 @@ describe('paid response stream compatibility', () => {
     await expect(Promise.all([result.json(), clone.json()])).resolves.toEqual([[], []]);
   });
 
-  it('classifies a paid stream setup failure without retrying or locking the source', async () => {
-    const response = new Response('[]');
+  it('classifies a paid stream setup failure without retrying and releases the source', async () => {
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream({ cancel }));
     Object.defineProperty(response, 'status', { value: 204 });
     const signTypedData = vi.fn(async (): Promise<`0x${string}`> => FAKE_SIGNATURE);
     const wrapped = await createX402Fetch({
@@ -1297,7 +1298,7 @@ describe('paid response stream compatibility', () => {
       paymentMayHaveSettled: true,
     });
     expect(signTypedData).toHaveBeenCalledOnce();
-    expect(response.body!.locked).toBe(false);
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it('accepts a frozen unpaid response', async () => {

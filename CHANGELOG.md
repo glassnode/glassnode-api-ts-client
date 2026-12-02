@@ -13,7 +13,7 @@
 - x402 with `createX402Fetch`: a successful paid response whose body fails in transit raises `GlassnodePaymentError`
   (`paymentMayHaveSettled: true`), including timeouts and caller aborts. It is never retried, even
   when retries are explicitly enabled. Failures while setting up the paid body stream also raise
-  `GlassnodePaymentError`. Invalid paid JSON remains a non-retried validation error.
+  `GlassnodePaymentError`, and the unread paid body is cancelled. Invalid paid JSON remains a non-retried validation error.
 - x402 with a plain payment fetch: successful response-body failures are never retried, even with
   an explicit `maxRetries`, because the payment may already have settled. They raise
   `GlassnodeNetworkError`; only responses identified as unpaid by `createX402Fetch` can have
