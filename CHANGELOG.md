@@ -6,13 +6,14 @@
   headers now raise `GlassnodeNetworkError` and follow the configured retry policy (subject to
   the x402 payment safeguards below). Invalid JSON
   and schema mismatches still raise non-retried `GlassnodeValidationError`.
-- Discarded `429`/`5xx` response bodies are cancelled before retrying, releasing their connection
-  resources. Cleanup failures or pending cancellation do not block retries (#61).
+- Discarded `429`/`5xx` response bodies are cancelled (WHATWG streams) or destroyed (Node
+  streams) before retrying, releasing their connection resources. Cleanup failures or pending cancellation do not block retries (#61).
 - Caller cancellation while reading a terminal HTTP error body now raises `GlassnodeAbortError`
   with the caller's reason, including whole-call deadlines (#60).
 - x402 with `createX402Fetch`: a successful paid response whose body fails in transit raises `GlassnodePaymentError`
   (`paymentMayHaveSettled: true`), including timeouts and caller aborts. It is never retried, even
-  when retries are explicitly enabled. Invalid paid JSON remains a non-retried validation error.
+  when retries are explicitly enabled. Failures while setting up the paid body stream also raise
+  `GlassnodePaymentError`. Invalid paid JSON remains a non-retried validation error.
 - x402 with a plain payment fetch: successful response-body failures are never retried, even with
   an explicit `maxRetries`, because the payment may already have settled. They raise
   `GlassnodeNetworkError`; only responses identified as unpaid by `createX402Fetch` can have

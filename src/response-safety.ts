@@ -5,7 +5,11 @@ const SAFE_BODY_RETRY = Symbol.for('glassnode-api.x402.safe-body-retry');
 
 /** Only createX402Fetch knows that a response arrived before any payment was sent. */
 export function markUnpaidResponse(response: Response): Response {
-  Object.defineProperty(response, SAFE_BODY_RETRY, { value: true });
+  try {
+    Object.defineProperty(response, SAFE_BODY_RETRY, { value: true });
+  } catch {
+    // A non-extensible response stays ineligible for body retries.
+  }
   return response;
 }
 

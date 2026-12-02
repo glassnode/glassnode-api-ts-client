@@ -131,6 +131,61 @@ describe('response body transport and cancellation', () => {
     }
   );
 
+  it.each(['fetch', 'body'])(
+    'recognizes a generic %s rejection after the attempt times out',
+    async (path) => {
+      const fetchFn = vi
+        .fn<typeof fetch>()
+        .mockImplementationOnce(async (_input, init) => {
+          const failOnAbort = () =>
+            new Promise<never>((_resolve, reject) => {
+              init!.signal!.addEventListener('abort', () => reject(new TypeError('terminated')), {
+                once: true,
+              });
+            });
+          if (path === 'fetch') return failOnAbort();
+          const response = new Response();
+          response.text = failOnAbort;
+          return response;
+        })
+        .mockResolvedValueOnce(new Response('[]'));
+      const onResponse = vi.fn();
+      const onRetry = vi.fn();
+      const api = new GlassnodeAPI({
+        apiKey: 'unused',
+        fetch: fetchFn,
+        timeout: 30,
+        retryDelay: 1,
+        hooks: { onResponse, onRetry },
+      });
+      await expect(api.getMetricList()).resolves.toEqual([]);
+      expect(onRetry).toHaveBeenCalledOnce();
+      const retry = onRetry.mock.calls[0][0];
+      expect(retry.error).toBeInstanceOf(GlassnodeNetworkError);
+      expect(retry.error.timedOut).toBe(true);
+      if (path === 'body') {
+        expect(retry.durationMs).toBeGreaterThan(onResponse.mock.calls[0][0].durationMs);
+      }
+    }
+  );
+
+  it('destroys a discarded Node-style response body before retrying', async () => {
+    const destroy = vi.fn();
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        statusText: '',
+        headers: new Headers(),
+        body: { destroy },
+      })
+      .mockResolvedValueOnce(new Response('[]'));
+    const api = new GlassnodeAPI({ apiKey: 'unused', fetch: fetchFn, retryDelay: 1 });
+    await expect(api.getMetricList()).resolves.toEqual([]);
+    expect(destroy).toHaveBeenCalledOnce();
+  });
+
   it('does not wait for a discarded body cancellation that never settles', async () => {
     const cancel = vi.fn(() => new Promise<void>(() => {}));
     const fetchFn = vi
