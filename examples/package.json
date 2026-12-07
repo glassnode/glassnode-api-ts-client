@@ -3,10 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@x402/evm": "^2.31.0",
-    "@x402/fetch": "^2.31.0",
+    "@x402/evm": "^2.32.0",
+    "@x402/fetch": "^2.32.0",
     "dotenv": "^18.0.10",
-    "viem": "^2.57.20"
+    "viem": "^2.58.8"
   },
   "devDependencies": {
     "ts-node": "^10.9.2"
