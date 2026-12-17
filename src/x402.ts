@@ -13,7 +13,7 @@ import {
   GlassnodePaymentError,
 } from './errors.js';
 import { redactSecrets } from './redact.js';
-import { markUnpaidResponse } from './response-safety.js';
+import { markPaidResponse, markUnpaidResponse } from './response-safety.js';
 
 /**
  * Minimal structural shape of the signer x402 needs: an EVM address and an EIP-712 typed-data
@@ -190,11 +190,11 @@ export async function createX402Fetch(options: X402FetchOptions): Promise<typeof
     // client would retry a 429/5xx and sign a new payment. `402` is the exception — the x402
     // "payment refused" answer — so it passes through and the client reports it as a
     // (never-retried) GlassnodeApiError(402).
-    if (paymentSent && !response.ok && response.status !== 402) {
-      throw await toPaidHttpError(response, keys);
-    }
     if (!paymentSent) return markUnpaidResponse(response);
     try {
+      if (!response.ok && response.status !== 402) {
+        throw await toPaidHttpError(response, keys);
+      }
       const body = response.body;
       if (
         !response.ok ||
@@ -202,17 +202,22 @@ export async function createX402Fetch(options: X402FetchOptions): Promise<typeof
         body.locked ||
         response.bodyUsed
       ) {
-        return response;
+        return markPaidResponse(response);
       }
       const requestSignal =
         typeof input === 'object' && input !== null && 'signal' in input ? input.signal : undefined;
       return guardPaidBody(response, body, keys, init?.signal ?? requestSignal);
     } catch (error) {
-      // Stream setup can fail synchronously after payment. Preserve the no-retry classification,
-      // and release the paid connection: nobody will read this body.
+      if (error instanceof GlassnodePaymentError) throw error;
+      // Inspecting the response or setting up its stream can fail after payment (e.g. a custom
+      // response with a throwing getter). Preserve the no-retry classification, and release the
+      // paid connection: nobody will read this body.
       try {
-        const body = response.body;
-        if (body && !body.locked) void body.cancel().catch(() => {});
+        const body = response.body as
+          (ReadableStream<Uint8Array> & { destroy?: () => void }) | null;
+        if (typeof body?.cancel === 'function') {
+          if (!body.locked) void body.cancel().catch(() => {});
+        } else body?.destroy?.();
       } catch {
         // Cleanup must not replace the payment error.
       }

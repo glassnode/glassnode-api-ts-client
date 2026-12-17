@@ -12,15 +12,18 @@
   with the caller's reason, including whole-call deadlines (#60).
 - x402 with `createX402Fetch`: a successful paid response whose body fails in transit raises `GlassnodePaymentError`
   (`paymentMayHaveSettled: true`), including timeouts and caller aborts. It is never retried, even
-  when retries are explicitly enabled. Failures while setting up the paid body stream also raise
-  `GlassnodePaymentError`, and the unread paid body is cancelled. Invalid paid JSON remains a non-retried validation error.
+  when retries are explicitly enabled. Failures while inspecting the paid response or setting up its body
+  stream also raise `GlassnodePaymentError`, and the unread paid body is cancelled. Invalid paid JSON remains a non-retried validation error.
 - x402 with a plain payment fetch: successful response-body failures are never retried, even with
   an explicit `maxRetries`, because the payment may already have settled. They raise
   `GlassnodeNetworkError`; only responses identified as unpaid by `createX402Fetch` can have
   their body transfer retried in x402 mode.
 - x402 with `createX402Fetch` over a base fetch whose body is a Node stream (e.g. node-fetch v2):
   the paid response is returned as is instead of failing after the payment was sent, which a
-  retry would have paid for again.
+  retry would have paid for again. If that body then fails in transit, the call raises
+  `GlassnodePaymentError` (`paymentMayHaveSettled: true`), never retried.
+- An error recognized as a library error only by its name (e.g. from a custom `fetch` or another
+  package copy) keeps its classification, but the API key is masked in its message and stack.
 - A custom `fetch` returning a Response-like object with only `json()` keeps working as in 1.0.0;
   its failures are non-retried `GlassnodeValidationError`s.
 

@@ -16,10 +16,11 @@ import {
   GlassnodeConfigError,
   GlassnodeInputError,
   GlassnodeNetworkError,
+  GlassnodePaymentError,
   GlassnodeValidationError,
 } from './errors.js';
 import { readErrorDetail } from './error-detail.js';
-import { isGlassnodeError, isUnpaidResponse } from './response-safety.js';
+import { isGlassnodeError, isPaidResponse, isUnpaidResponse } from './response-safety.js';
 import { redactApiKey, redactSecrets } from './redact.js';
 import {
   AssetMetadataResponse,
@@ -570,6 +571,53 @@ export class GlassnodeAPI {
   }
 
   /**
+   * A library-classified error raised by the fetch (e.g. from another package copy, or a custom
+   * fetch) is surfaced so its classification survives, but its text is not ours: mask the API key
+   * in it. When the text cannot be rewritten (a frozen error), raise a sanitized replacement
+   * without the original as its cause: payment, network and abort errors keep their class and
+   * metadata; any other library error becomes a plain `GlassnodeError`.
+   */
+  private scrub(error: GlassnodeError): GlassnodeError {
+    const fields = error as unknown as Record<string, unknown>;
+    let leaks = false;
+    for (const key of ['message', 'stack'] as const) {
+      let value: unknown;
+      try {
+        value = fields[key];
+      } catch {
+        continue;
+      }
+      if (typeof value !== 'string') continue;
+      const masked = this.redact(value);
+      if (masked === value) continue;
+      try {
+        fields[key] = masked;
+      } catch {
+        // Read-only: checked below.
+      }
+      if (fields[key] !== masked) leaks = true;
+    }
+    if (!leaks) return error;
+    const message = this.redact(String(error.message));
+    const timedOut = fields.timedOut === true;
+    switch (error.name) {
+      case 'GlassnodePaymentError':
+        return new GlassnodePaymentError(message, {
+          // Fail closed: only an explicit `false` says no payment went out.
+          paymentMayHaveSettled: fields.paymentMayHaveSettled !== false,
+          timedOut,
+          ...(typeof fields.status === 'number' ? { status: fields.status } : {}),
+        });
+      case 'GlassnodeAbortError':
+        return new GlassnodeAbortError(message);
+      case 'GlassnodeNetworkError':
+        return new GlassnodeNetworkError(message, { timedOut });
+      default:
+        return new GlassnodeError(message);
+    }
+  }
+
+  /**
    * Call hook `name` with the event `build()` makes, if the hook is set. Synchronous and never
    * awaited; a throw or a rejected promise is swallowed (and reported to the logger), so a hook
    * can never change a call's outcome or its retries.
@@ -746,7 +794,7 @@ export class GlassnodeAPI {
           // Already classified by a library-aware fetch (e.g. a GlassnodePaymentError from
           // createX402Fetch, which also covers an abort after a payment was sent): surface it
           // unchanged and never retry it.
-          if (isGlassnodeError(error)) throw error;
+          if (isGlassnodeError(error)) throw this.scrub(error);
           // Cancelled by the caller: never retried, whatever the fetch rejected with.
           if (signal?.aborted) throw aborted();
           // Network/transport failure (including a timeout abort) — retryable.
@@ -833,7 +881,15 @@ export class GlassnodeAPI {
         } catch (parseError) {
           trace.lastDurationMs = performance.now() - sentAt;
           // A paid response stream classifies its own failures; never repeat its payment.
-          if (isGlassnodeError(parseError)) throw parseError;
+          if (isGlassnodeError(parseError)) throw this.scrub(parseError);
+          // createX402Fetch paid for this response but could not guard its body stream: a
+          // caller abort while reading it still leaves the payment possibly settled.
+          if (signal?.aborted && isPaidResponse(response)) {
+            throw new GlassnodePaymentError(
+              'x402 paid response body was aborted by the caller after the payment was sent — the payment may have settled; not retried to avoid paying twice',
+              { cause: signal.reason, paymentMayHaveSettled: true }
+            );
+          }
           // Reading the body was cut off by the caller's abort: that is not a malformed body.
           if (signal?.aborted) throw aborted();
           const failure = describeTransportFailure(parseError);
@@ -845,6 +901,17 @@ export class GlassnodeAPI {
             ABORT_NAMES.has(String((parseError as { name?: unknown }).name));
           if (failure && (bodyReadStarted || explicitAbort || attemptTimedOut)) {
             retryAfterMs = undefined;
+            // createX402Fetch paid for this response but could not guard its body stream.
+            if (isPaidResponse(response)) {
+              throw new GlassnodePaymentError(
+                `x402 paid response body failed after the payment was sent (${this.redact(failure.message)}) — the payment may have settled; not retried to avoid paying twice`,
+                {
+                  cause: parseError,
+                  paymentMayHaveSettled: true,
+                  timedOut: failure.timedOut || attemptTimedOut,
+                }
+              );
+            }
             lastError = new GlassnodeNetworkError(
               `Glassnode API error: ${this.redact(failure.message)}`,
               {

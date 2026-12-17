@@ -57,6 +57,74 @@ describe('response body transport and cancellation', () => {
     await expect(api.getMetricList()).resolves.toEqual(['/market/price_usd_close']);
   });
 
+  it.each([
+    ['fetch', 'named'],
+    ['body', 'named'],
+    ['fetch', 'local'],
+    ['body', 'local'],
+  ])('masks the API key in a %s-path library error (%s)', async (path, kind) => {
+    const apiKey = 'sk-test-secret-123';
+    const text = `failed: https://api.example/?api_key=${apiKey}`;
+    const error =
+      kind === 'local'
+        ? new GlassnodeNetworkError(text, { timedOut: false })
+        : Object.assign(new Error(text), { name: 'GlassnodeNetworkError' });
+    const fetchFn =
+      path === 'fetch'
+        ? vi.fn().mockRejectedValue(error)
+        : vi.fn().mockResolvedValue(
+            new Response(
+              new ReadableStream({
+                start(c) {
+                  c.error(error);
+                },
+              })
+            )
+          );
+    const onError = vi.fn();
+    const api = new GlassnodeAPI({ apiKey, fetch: fetchFn, hooks: { onError } });
+    const thrown = (await api.getMetricList().catch((e: unknown) => e)) as Error;
+    expect(thrown).toBe(error);
+    expect(thrown.message).not.toContain(apiKey);
+    expect(thrown.stack).not.toContain(apiKey);
+    expect(JSON.stringify(onError.mock.calls[0][0].error.message)).not.toContain(apiKey);
+  });
+
+  it.each(['GlassnodeNetworkError', 'GlassnodePaymentError'])(
+    'replaces a frozen %s that carries the API key with a sanitized one',
+    async (name) => {
+      const apiKey = 'sk-test-secret-123';
+      const error = Object.freeze(
+        Object.assign(new Error(`failed: ?api_key=${apiKey}`), {
+          name,
+          timedOut: true,
+          paymentMayHaveSettled: true,
+        })
+      );
+      const fetchFn = vi.fn().mockRejectedValue(error);
+      const onError = vi.fn();
+      const api = new GlassnodeAPI({
+        apiKey,
+        fetch: fetchFn,
+        maxRetries: 2,
+        retryDelay: 1,
+        hooks: { onError },
+      });
+      const thrown = (await api.getMetricList().catch((e: unknown) => e)) as Error;
+      expect(thrown).not.toBe(error);
+      expect(thrown.name).toBe(name);
+      expect(thrown).toMatchObject({ timedOut: true });
+      if (name === 'GlassnodePaymentError') {
+        expect(thrown).toMatchObject({ paymentMayHaveSettled: true });
+      }
+      expect(thrown.message).not.toContain(apiKey);
+      expect(thrown.stack).not.toContain(apiKey);
+      expect(thrown.cause).toBeUndefined();
+      expect(onError.mock.calls[0][0].error).toBe(thrown);
+      expect(fetchFn).toHaveBeenCalledOnce();
+    }
+  );
+
   it('reports a failing json()-only response as a validation error, not retried', async () => {
     const fetchFn = vi.fn().mockResolvedValue({
       ok: true,

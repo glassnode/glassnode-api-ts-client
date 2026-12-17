@@ -675,6 +675,29 @@ describe('createX402Fetch — an HTTP error after payment is never retried', () 
     expect(signTypedData).toHaveBeenCalledTimes(1);
   });
 
+  it('paid request -> 200 with a Node-stream body aborted by the caller: payment error with the reason', async () => {
+    const controller = new AbortController();
+    const reason = new Error('caller gave up');
+    const baseFetch = scripted(() =>
+      nodeStreamResponse(async () => {
+        controller.abort(reason);
+        throw new TypeError('terminated');
+      })
+    );
+    const signTypedData = vi.fn(async (): Promise<`0x${string}`> => FAKE_SIGNATURE);
+    const paidFetch = await createX402Fetch({
+      account: fakeAccount(signTypedData),
+      fetch: baseFetch as typeof fetch,
+    });
+    const err = await caught(
+      paidApi(paidFetch, { maxRetries: 2 }).getMetricList({ signal: controller.signal })
+    );
+    expect(err).toBeInstanceOf(GlassnodePaymentError);
+    expect(err).toMatchObject({ paymentMayHaveSettled: true, cause: reason });
+    expect(signTypedData).toHaveBeenCalledTimes(1);
+    expect(baseFetch.mock.calls.filter(isPaidCall)).toHaveLength(1);
+  });
+
   it('paid request -> 200 with a Node-stream body that fails in transit: one payment, not retried', async () => {
     const baseFetch = scripted(() =>
       nodeStreamResponse(async () => {
@@ -687,7 +710,8 @@ describe('createX402Fetch — an HTTP error after payment is never retried', () 
       fetch: baseFetch as typeof fetch,
     });
     const err = await caught(paidApi(paidFetch, { maxRetries: 2 }).getMetricList());
-    expect(err).toBeInstanceOf(GlassnodeNetworkError);
+    expect(err).toBeInstanceOf(GlassnodePaymentError);
+    expect(err).toMatchObject({ paymentMayHaveSettled: true });
     expect(signTypedData).toHaveBeenCalledTimes(1);
     expect(baseFetch.mock.calls.filter(isPaidCall)).toHaveLength(1);
   });
@@ -1299,6 +1323,50 @@ describe('paid response stream compatibility', () => {
     });
     expect(signTypedData).toHaveBeenCalledOnce();
     expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('classifies a paid response whose status getter throws without retrying', async () => {
+    const response = new Response('[]');
+    Object.defineProperty(response, 'ok', {
+      get() {
+        throw new TypeError('broken response');
+      },
+    });
+    const signTypedData = vi.fn(async (): Promise<`0x${string}`> => FAKE_SIGNATURE);
+    const baseFetch = vi.fn(async (input: RequestInfo | URL) =>
+      isPaidCall([input]) ? response : response402()
+    );
+    const wrapped = await createX402Fetch({
+      account: fakeAccount(signTypedData),
+      fetch: baseFetch,
+    });
+    await expect(paidApi(wrapped, { maxRetries: 2 }).getMetricList()).rejects.toMatchObject({
+      name: 'GlassnodePaymentError',
+      paymentMayHaveSettled: true,
+    });
+    expect(signTypedData).toHaveBeenCalledOnce();
+    expect(baseFetch.mock.calls.filter(isPaidCall)).toHaveLength(1);
+  });
+
+  it('destroys a paid Node-stream body when inspecting the response fails', async () => {
+    const destroy = vi.fn();
+    const response = {
+      get ok(): boolean {
+        throw new TypeError('broken response');
+      },
+      status: 200,
+      headers: new Headers(),
+      body: { destroy },
+    } as unknown as Response;
+    const baseFetch = vi.fn(async (input: RequestInfo | URL) =>
+      isPaidCall([input]) ? response : response402()
+    );
+    const wrapped = await createX402Fetch({ account: fakeAccount(), fetch: baseFetch });
+    await expect(paidApi(wrapped, { maxRetries: 2 }).getMetricList()).rejects.toMatchObject({
+      name: 'GlassnodePaymentError',
+      paymentMayHaveSettled: true,
+    });
+    expect(destroy).toHaveBeenCalledOnce();
   });
 
   it('accepts a frozen unpaid response', async () => {

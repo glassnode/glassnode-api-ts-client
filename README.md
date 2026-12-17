@@ -651,8 +651,9 @@ enforces the ceiling).
   would fail again.
 - The **paid** request fails in transit (connection error, `timeout`, or your per-call `signal`
   aborting it) → `GlassnodePaymentError` with `paymentMayHaveSettled: true`. The transport error (or
-  the abort reason) is on `.cause`, and `timedOut` is `true` when the `timeout` fired. **Never
-  retried**, see above.
+  the abort reason) is on `.cause`, and `timedOut` is `true` when the `timeout` fired. This
+  includes the paid response's body failing while it downloads, also when the base fetch returns
+  a Node-stream body (node-fetch v2). **Never retried**, see above.
 - The **paid** request gets any non-2xx status other than `402` — `5xx`, `429`, or another `4xx`
   such as `400` → `GlassnodePaymentError` with `paymentMayHaveSettled: true` and `status` set; the
   equivalent `GlassnodeApiError` (`status`, `statusText`, server `detail`) is on `.cause`. **Never
