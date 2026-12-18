@@ -1245,7 +1245,11 @@ describe('paid successful response body failures', () => {
           new ReadableStream({
             start(body) {
               body.enqueue(new TextEncoder().encode('['));
-              signal.addEventListener('abort', () => body.error(signal.reason), { once: true });
+              // Like a real fetch, fail the body if the attempt timed out before it arrived
+              // (slow CI can spend the 100 ms on the unpaid call and signing).
+              if (signal.aborted) body.error(signal.reason);
+              else
+                signal.addEventListener('abort', () => body.error(signal.reason), { once: true });
               if (kind === 'caller abort') setTimeout(() => controller.abort(reason), 10);
               if (kind === 'connection reset')
                 setTimeout(() => body.error(new TypeError('terminated')), 10);
